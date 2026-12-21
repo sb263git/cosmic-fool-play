@@ -693,43 +693,78 @@ const CFBot = (CF => {
       return { ins, card, hand: h.filter(c => !ins.includes(c)).concat(copies.map(c => ({ ...c, forged: true }))) };
     });
   }
+  // Reproducible judgement per wave, independent of the deal and enemy RNG.
+  function tacticalWave(run) {
+    const key = run.seed ^ Math.imul(run.fight + 1, 0x9e3779b1) ^
+      Math.imul(run.f.wave + 1, 0x85ebca6b) ^ (run.f.finalStrike ? 0x3c6ef372 : 0);
+    return CF.rng(key)() < 0.8;
+  }
   function nextMove(run) {
+    const tactical = tacticalWave(run);
     const f = run.f;
-    if (run.state === 'reward') return { do: 'reward', why: 'Shuffle the new cards into the next deck.' };
+    if (run.state === 'reward') return { do: 'reward', why: 'Deal the next encounter.' };
     if (run.state !== 'fight') return null;
     if (f.phase === 'resolved') return { do: 'next', why: 'Next wave.' };
     if (f.phase === 'spark') {
       const c = cheapest(f.hand);
-      return c && cost(c) < 11 ? { do: 'spark', id: c.id, why: 'First Spark: burn ' + CF.name(c) + ' now and draw a replacement.' } : { do: 'spark', id: null, why: 'Keep my hand for this wave.' };
+      // With no replacement, shed only if the extra card delays Final Strike.
+      const swap = f.stock.length ? cost(c) < (tactical ? 12 : 11) : f.hand.length > CF.CONFIG.finalAt;
+      return c && swap ? { do: 'spark', id: c.id, why: 'First Spark: burn ' + CF.name(c) + (f.stock.length ? ' and draw a replacement.' : ' to thin the hand.') } : { do: 'spark', id: null, why: 'Keep my hand for this wave.' };
     }
     if (f.phase === 'end') {
       if (CF.canWildfire(run)) { const a = f.table[CF.open(f)[0]].a, c = cheapest(f.hand.filter(h => h.s === a.s)); return { do: 'wildfire', id: c.id, why: 'Wildfire: burn ' + CF.name(c) + ' to erase ' + CF.name(a) + '.' }; }
-      if (CF.canBurn(run)) { const c = cheapest(f.hand); return { do: 'burn', id: c.id, why: 'Burn my weakest card, ' + CF.name(c) + '.' }; }
+      if (CF.canBurn(run)) {
+        const c = cheapest(f.hand);
+        const nearEnd = f.stock.length <= CF.CONFIG.drawPerWave;
+        const smallHand = f.hand.length + f.stock.length <= CF.CONFIG.finalAt;
+        if (tactical && cost(c) >= 12 && !nearEnd && f.hand.length <= 2)
+          return { do: 'finish', why: 'Keep a strong card for the next wave.' };
+        if (tactical && smallHand && f.hand.length && f.stock.length === 0 &&
+            [3, 1].includes(f.hand.length) && cost(c) >= 11)
+          return { do: 'finish', why: 'Keep a strong card for Final Strike.' };
+        return { do: 'burn', id: c.id, why: 'Burn my weakest card, ' + CF.name(c) + '.' }; }
       return { do: 'finish', why: 'Finish the wave.' };
     }
     if (f.phase !== 'defend') return null;
     const hand = f.hand, openI = CF.open(f);
-    // Recast: turn the hardest open attack into the forged card's suit.
+    // Only change a suit when the new attack has a legal answer.
     if (f.recast) {
-      const t = openI.filter(i => CF.canRecast(run, i)).sort((x, y) => strength(f.table[y].a) - strength(f.table[x].a))[0];
-      if (t != null && (CF.isTrump(f.table[t].a) || !hand.some(c => CF.canCover(c, f.table[t].a)))) return { do: 'recast', ti: t, why: 'Recast: change ' + CF.name(f.table[t].a) + ' to ' + CF.SUIT_NAME[f.recast.s] + '.' };
+      const base = coverCount(f, openI, hand);
+      for (const i of openI) {
+        if (!CF.canRecast(run, i)) continue;
+        const a = f.table[i].a, changed = { ...a, s: f.recast.s };
+        if (!hand.some(c => CF.canCover(c, changed))) continue;
+        const table = f.table.slice();
+        table[i] = { ...table[i], a: changed };
+        if (tactical ? coverCount({ table }, openI, hand) > base : !hand.some(c => CF.canCover(c, a)))
+          return { do: 'recast', ti: i, why: 'Recast ' + CF.name(a) + ' into a suit I can cover.' };
+      }
     }
     // Forge when the new card lets me cover more attacks.
-    if (run.char === 'sturdy' && !CF.canForge(run) && openI.length) {
+    if (tactical && run.char === 'sturdy' && !CF.canForge(run) && openI.length) {
       const base = coverCount(f, openI, hand); let best = null;
-      for (const o of forgeOptions(run)) { const n = coverCount(f, openI, o.hand); if (n > base && (!best || n > best.n || (n === best.n && o.ins.length > best.ins.length))) best = { ...o, n }; }
+      for (const o of forgeOptions(run)) {
+        const n = coverCount(f, openI, o.hand);
+        const price = o.ins.reduce((sum, c) => sum + cost(c), 0);
+        if (n > base && (!best || n > best.n || (n === best.n && price < best.price))) best = { ...o, n, price };
+      }
       if (best) return { do: 'forge', ids: best.ins.map(c => c.id), why: 'Forge ' + best.ins.map(CF.name).join(' + ') + ' into ' + CF.name(best.card) + ' to beat more attacks.' };
     }
     // Cover the hardest attack first with the cheapest card that beats it (forged cards first with Recast).
-    const order = openI.slice().sort((x, y) => strength(f.table[y].a) - strength(f.table[x].a));
+    const order = !tactical ? openI : openI.slice().sort((x, y) => strength(f.table[y].a) - strength(f.table[x].a));
     for (const i of order) {
       const a = f.table[i].a, ok = hand.filter(c => CF.canCover(c, a)).sort((x, y) => (run.perk === 'recast' && !f.recastUsed ? (y.forged ? 1 : 0) - (x.forged ? 1 : 0) : 0) || cost(x) - cost(y));
       if (ok.length) return { do: 'defend', id: ok[0].id, ti: i, why: 'Cover ' + CF.name(a) + ' with ' + CF.name(ok[0]) + '.' };
     }
-    // Nothing more to cover: forge to shed cards before the wave ends (EchoCast's copy would fade, so it gains nothing).
-    if (run.char === 'sturdy' && !CF.canForge(run) && run.perk !== 'echo' && hand.length >= 2) {
-      const opts = forgeOptions(run).sort((x, y) => (y.ins.length - x.ins.length) || (cost(y.card) - cost(x.card)));
-      const o = opts[0]; if (o) return { do: 'forge', ids: o.ins.map(c => c.id), why: 'Forge ' + o.ins.map(CF.name).join(' + ') + ' into ' + CF.name(o.card) + ' to shed cards.' };
+    // Even a fading Echo leaves one fewer permanent card. Simple waves
+    // forge after direct defences, without planning multi-card combinations.
+    if (run.char === 'sturdy' && !CF.canForge(run) && hand.length >= 2) {
+      const score = o => cost(o.card) - 0.38 * o.ins.reduce((sum, c) => sum + cost(c), 0);
+      const opts = forgeOptions(run).sort((a, b) => score(b) - score(a));
+      const cover = opts.find(o => openI.some(i => CF.canCover(o.card, f.table[i].a)));
+      const o = cover || opts[0];
+      if (o) return { do: 'forge', ids: o.ins.map(c => c.id), why: 'Forge ' + CF.name(o.card) +
+        (cover ? ' to cover an attack.' : ' to make room in my hand.') };
     }
     return { do: 'end', why: openI.length ? "I can't cover the rest, so I end the wave." : 'Everything is covered. End the wave.' };
   }
