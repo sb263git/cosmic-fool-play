@@ -278,7 +278,7 @@ i.dust { position: fixed; z-index: 70; border-radius: 50%; background: #d8f3ff; 
 <div id="ov"></div>
 <div id="toast"></div>
 <script>
-// Cosmic Fool: solo mode rules (seb 2026-12-20 23:19 spec: shared deck, Fiery Fool and Sturdy Fool).
+// Cosmic Fool: solo rules, fixed 26/26 split.
 // Every fight rule and encounter setting lives here. Pure logic, no DOM: the page and the Node tests both use it.
 const CF = (() => {
   const SUITS = ['S', 'H', 'D', 'C'];
@@ -290,13 +290,13 @@ const CF = (() => {
 
   // ---------- Encounter settings ----------
   const CONFIG = {
-    hp: 20,                 // seb 04:19 (Dec 21): both Fools start at 20 HP; the HP bar's scale
-    hearts: 20,             // (old name, kept for the page)
+    hp: 30,                 // seb 04:19 (Dec 21): both Fools start at 30 HP; the HP bar's scale
+    hearts: 30,             // (old name, kept for the page)
     handCap: 10,            // hard cap on your hand; a full hand draws nothing (the card stays in your deck)
     finalAt: 5,             // seb 23:53: Final Strike when the deck is empty and you hold this many cards or fewer
-    deal: 5,                // opening hand for the player and for the hidden enemy hand
+    deal: 4,                // opening hand for the player and for the hidden enemy hand
     enemyHand: 5,           // the enemy refills toward this many from its own half of the deck
-    drawPerWave: 5,         // NEW cards the player draws after every normal wave (not a refill)
+    drawPerWave: 4,         // NEW cards the player draws after every normal wave (not a refill)
     bossRampAt: 10,         // boss: first normal wave with this many or fewer cards left in the deck switches to 6 attacks for good
     trumpLead: 2,           // opening hands hold 1 to 2 trumps each
     trump: 'S',             // seb 03:10 (Dec 21): trump is always spades, for now
@@ -305,18 +305,18 @@ const CF = (() => {
     enemyPick: 'random',    // Q1 (seb 23:29: random) which hidden cards the enemy attacks with
     bossTrumpEvery: 0,      // Q5 (seb: random) no forced boss trump lead; the boss picks at random too
     fights: [
-      // seb 03:17 (Dec 21): split deck growing 36 (6-A) -> 40 (5-A) -> 44 (4-A) -> 52 (2-A), each side its own half
-      { name: 'Encounter 1', lo: 6, attacks: 4 },
-      { name: 'Encounter 2', lo: 5, attacks: 4 },
-      { name: 'Encounter 3', lo: 4, attacks: 4 },
-      { name: 'Boss 1', lo: 2, boss: true, attacks: 4, late: 6 },
+      // Fresh weighted 26/26 split for every encounter.
+      { name: 'Encounter 1', lo: 2, attacks: 3 },
+      { name: 'Encounter 2', lo: 2, attacks: 3 },
+      { name: 'Encounter 3', lo: 2, attacks: 3 },
+      { name: 'Boss 1', lo: 2, boss: true, attacks: 3, late: 6 },
     ],
   };
 
   const CHARS = {
-    fiery: { name: 'Burn', hp: 20, ability: 'Burn', tag: 'Cycle, control or shed cards',
+    fiery: { name: 'Burn', hp: 30, ability: 'Burn', tag: 'Cycle, control or shed cards',
       text: 'Burn: at the end of each wave, before damage, you may burn one card from your hand. Not on a Final Strike.', perks: ['burn', 'spark', 'flashover'] },
-    sturdy: { name: 'Forge', hp: 20, ability: 'Forge', tag: 'Turn two cards into the one you need',
+    sturdy: { name: 'Forge', hp: 30, ability: 'Forge', tag: 'Turn two cards into the one you need',
       text: 'Forge: once per wave, after the attacks appear, fuse two hand cards. The left gives the suit, the right the number or letter. Not on a Final Strike.', perks: ['forge', 'echo', 'recast'] },
   };
   const PERKS = {
@@ -354,13 +354,19 @@ const CF = (() => {
 
   // Split deck (seb 03:17): the trump Ace always goes to you; every other card goes to you or the enemy by a coin
   // flip tilted by its value (40% for the lowest card up to 60% for the highest, trumps counted 13 higher), so your
-  // half is usually stronger but never by a fixed amount. Each side shuffles its own half; each opening 5 holds 1-2
+  // half is usually stronger but never by a fixed amount. Each side shuffles its own half; each opening 4 holds 1-2
   // trumps (yours always includes the trump Ace).
   const val = (c, t) => c.r + (c.s === t ? 13 : 0);
   function splitDeck(run, cards, t) {
     const R = run.r, A = cards.find(c => c.s === t && c.r === 14), pool = cards.filter(c => c !== A);
     const vs = pool.map(c => val(c, t)), lo = Math.min(...vs), hi = Math.max(...vs), mine = [A], theirs = [];
-    for (const c of pool) (R() < CONFIG.split.base + CONFIG.split.spread * (val(c, t) - lo) / (hi - lo) ? mine : theirs).push(c);
+    // Condition the original weighted probabilities on an equal split.
+    if (cards.length !== 52 || !A) throw Error('Expected a full deck with the trump Ace');
+    do {
+      mine.length = 1;
+      theirs.length = 0;
+      for (const c of pool) (R() < CONFIG.split.base + CONFIG.split.spread * (val(c, t) - lo) / (hi - lo) ? mine : theirs).push(c);
+    } while (mine.length !== 26);
     const order = (h, ace) => {
       for (let k = 0; k < 5000; k++) {
         const d = shuffle(h, R), top = d.slice(0, CONFIG.deal), n = top.filter(c => c.s === t).length;
@@ -421,13 +427,21 @@ const CF = (() => {
     const f = run.f;
     if (f.ehand.length) {
       let i = 0;
-      if (CONFIG.enemyPick === 'random') i = Math.floor(run.r() * f.ehand.length);
+      if (CONFIG.enemyPick === 'random') {
+        // Refills can mix original and returned cards. Exhaust originals first.
+        const fresh = f.ehand.filter(c => !c.returned);
+        const pool = fresh.length ? fresh : f.ehand;
+        i = f.ehand.indexOf(pool[Math.floor(run.r() * pool.length)]);
+      }
       else { const v = c => (isTrump(c) ? 30 : 0) + c.r; const s = f.ehand.map((c, k) => k).sort((a, b) => v(f.ehand[a]) - v(f.ehand[b])); i = CONFIG.enemyPick === 'low' ? s[0] : s[s.length - 1]; }
       return f.ehand.splice(i, 1)[0];
     }
     if (f.estock.length) return f.estock.shift();
     f.dups++;
-    const u = unlocked(f.n), c = u[Math.floor(run.r() * u.length)];
+    const deck = unlocked(f.n);
+    const beatable = deck.filter(a => f.hand.some(h => canCover(h, a)));
+    const pool = beatable.length ? beatable : deck;
+    const c = pool[Math.floor(run.r() * pool.length)];
     return mk({ ...c, dup: true });
   }
   function deal(run, n) {
@@ -506,7 +520,7 @@ const CF = (() => {
     const f = run.f; if (f.phase !== 'end' || !canBurn(run)) return "You can't Burn now";
     const c = take(f, id); if (!c) return 'That card is not in your hand';
     doBurn(run, c, 'end');
-    if (has(run, 'flashover') && f.burns === 2) { f.extraDraw = 1; log(run, 'Flashover: two burns, so your next draw is 6 cards.'); }
+    if (has(run, 'flashover') && f.burns === 2) { f.extraDraw = 1; log(run, 'Flashover: two burns, so your next draw is 5 cards.'); }
     autoFinish(run); return null;
   }
   // Wildfire: one attack left; burn a hand card of its suit to erase it (a full clear). A trump attack needs a trump.
@@ -590,22 +604,24 @@ const CF = (() => {
     // EchoCast: unused ghost copies expire before damage and the next draw (not a burn, not the reserve).
     f.expired = f.hand.filter(c => c.echo).map(c => c.id);
     if (f.expired.length) { f.hand = f.hand.filter(c => !c.echo); log(run, 'The EchoCast copy fades away.'); }
+    for (const x of unbeaten) {
+      x.a.returned = true;
+      f.estock.push(x.a);
+    }
     if (f.finalStrike) {
       // Normal defence, 1 HP per unanswered final attack. No pickups, no draws, no follow-up. Survive and the fight is cleared.
-      for (const x of f.table) { if (x.d.length) spend(f, x); else f.spent.push(x.a); }
+      for (const x of f.table) if (x.d.length) spend(f, x);
       if (damage(run, unbeaten.length)) return;
       f.table = [];
       log(run, 'You survive the Final Strike!'); winFight(run); return;
     }
     if (damage(run, unbeaten.length)) return;
     for (const x of f.table) if (!isOpen(x)) spend(f, x);
-    // seb 04:02: no pickups. Every missed attack costs 1 HP and its card is simply gone; nothing enters your hand or deck.
-    for (const x of unbeaten) f.spent.push(x.a);
-    log(run, unbeaten.length ? unbeaten.length + ' attack(s) got through: the cards are gone, you take no cards.' : 'Full clear.');
+    log(run, unbeaten.length ? unbeaten.length + ' attack(s) got through: returned to the bottom of the enemy deck.' : 'Full clear.');
     f.table = [];
     // The enemy refills its hidden hand toward five from its own half, before your draw.
     while (f.ehand.length < CONFIG.enemyHand && f.estock.length) f.ehand.push(f.estock.shift());
-    // Your draw: five NEW cards (six after a Flashover double burn) from the top of your deck.
+    // Your draw: four NEW cards (five after a Flashover double burn) from the top of your deck.
     const n = CONFIG.drawPerWave + f.extraDraw; f.extraDraw = 0;
     for (let i = 0; i < n; i++) { const c = drawOne(f); if (!c) break; }
     f.phase = 'resolved';
@@ -614,9 +630,8 @@ const CF = (() => {
     const f = run.f; f.phase = 'won';
     if (f.boss) { run.state = 'runwon'; log(run, 'The boss falls. Run complete!'); return; }
     run.state = 'reward';
-    const lo = CONFIG.fights[f.n + 1].lo, hi = CONFIG.fights[f.n].lo - 1;
-    run.reward = range(lo, hi).flatMap(r => SUITS.map(s => ({ s, r })));
-    log(run, f.name + ' cleared! Added to the deck: ' + run.reward.map(name).join(' ') + '.');
+    run.reward = [];
+    log(run, f.name + ' cleared!');
   }
   function claimReward(run) {
     if (run.state !== 'reward') return 'Not now';
@@ -633,7 +648,7 @@ const CF = (() => {
     if (f.phase !== 'defend' && f.phase !== 'end') return 0;
     // During a wave: S cards are left in your deck for your draw (the enemy refills from its own half). Your hand after the wave is between
     // hMin (every possible play, no misses) and hMax (everything missed). It is certain when, for every outcome,
-    // the draw empties the deck (S <= 5), you end with 5 or fewer, and at least 2 (so the strike has attacks).
+    // the draw empties the deck (S <= 4), you end with 5 or fewer, and at least 2 (so the strike has attacks).
     const S = f.stock.length, o = open(f).length;
     // cards that can still leave your hand besides defences: Burns (Flashover 2, First Spark none at wave end) or a Forge's net loss (Trump Forge 2)
     const extra = run.char === 'fiery' ? (has(run, 'flashover') ? 2 : has(run, 'spark') ? 0 : 1) : (f.forgeUsed ? 0 : has(run, 'tforge') ? 2 : 1);
@@ -1044,7 +1059,7 @@ const CFTitle = (() => {
   }
   function destOf(id) {
     const f = run.f, has = a => a.some(c => c.id === id);
-    if (has(f.burned)) return G.burn; if (has(f.gone)) return G.used; if (has(f.spent)) return G.foe; if (has(f.stock)) return G.draw; if (has(f.hand)) return G.draw; return null;
+    if (has(f.burned)) return G.burn; if (has(f.gone)) return G.used; if (has(f.spent) || has(f.estock) || has(f.ehand)) return G.foe; if (has(f.stock)) return G.draw; if (has(f.hand)) return G.draw; return null;
   }
 
   // ---------- Render ----------
@@ -1294,7 +1309,7 @@ const CFTitle = (() => {
     if (kind === 'wildfire') toast('Wildfire! The last attack is erased: full clear.', 'info');
     if (kind === 'forge' && f.last && f.last.forged) toast('Forged ' + nm(f.last.forged) + (f.last.echo ? ', plus a ghost copy for this wave.' : '.'), 'info');
     if (kind === 'recast' && f.last) { const a = f.table[f.last.ti].a; toast('Recast: the attack is now ' + CF.name(a) + '. It still needs defending.', 'info'); }
-    if (kind === 'burn' && run.perk === 'flashover' && f.extraDraw) setTimeout(() => toast('Flashover: two burns, so your next draw is 6 cards.', 'hand'), 900);
+    if (kind === 'burn' && run.perk === 'flashover' && f.extraDraw) setTimeout(() => toast('Flashover: two burns, so your next draw is 5 cards.', 'hand'), 900);
     render();
     afterAction(); return null;
   }
@@ -1303,7 +1318,7 @@ const CFTitle = (() => {
     if (f.phase === 'resolved') {
       // Damage -> (hidden enemy refill) -> your draw, shown in that order.
       busy = true; holdFresh = true;
-      if (f.dmg) { heartAnim = true; toast('You take ' + f.dmg + ' damage (' + run.hearts + ' HP left). The missed cards are gone.', 'bad'); }
+      if (f.dmg) { heartAnim = true; toast('You take ' + f.dmg + ' damage (' + run.hearts + ' HP left). Missed cards return to the enemy deck.', 'bad'); }
       else toast('Full clear!', 'draw');
       render();
       await wait(T.wave);
@@ -1378,8 +1393,7 @@ const CFTitle = (() => {
     const f = run.f;
     if (run.state === 'reward') {
       const next = CF.CONFIG.fights[run.fight + 1];
-      const cards = run.reward.map((c, i) => `<div class="card s${c.s}" style="--d:${300 + i * 260}ms">${face(c)}<div class="bk"></div></div>`).join('');
-      overlay(`<div class="dlg"><h2>${f.name} cleared!</h2><p class="addh">Added to the deck</p><div class="rewards flipin">${cards}</div><p>Next fight's deck: ${f.size} → ${f.size + run.reward.length} cards, split between you and the enemy.</p><button class="b-main" id="go">Next fight: ${next.name}${next.boss ? ' (boss)' : ''}</button></div>`,
+      overlay(`<div class="dlg"><h2>${f.name} cleared!</h2><p>${run.hearts} HP left. Next fight starts with 26 cards each.</p><button class="b-main" id="go">Next fight: ${next.name}${next.boss ? ' (boss)' : ''}</button></div>`,
         { go: () => { closeOv(); clearTable(); CF.claimReward(run); render(); } });
     } else if (run.state === 'runwon') overlay(`<div class="dlg"><h2>Run complete!</h2><p>You beat Boss 1 as ${C_().name}${P_().plain ? '' : ' with ' + P_().name}, with ${run.hearts} HP left.</p><button class="b-main" id="again">Play again</button></div>`, { again: pickScreen });
     else overlay(`<div class="dlg"><h2>You're the Durak!</h2><p>You ran out of HP in ${f.name}.</p><button class="b-main" id="again">Play again</button></div>`, { again: pickScreen });
